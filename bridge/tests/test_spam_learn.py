@@ -86,3 +86,53 @@ def test_label_change_reads_both_directions():
     assert label_change(payload([], ["spampromo"]), "spampromo") == (9, "added")
     assert label_change(payload(["spampromo", "x"], ["x"]), "spampromo") == (9, "removed")
     assert label_change(payload(["x"], ["x", "dewie-draft"]), "spampromo") is None
+
+
+class SubjectClient(Client):
+    """A Client whose labelled conversation (9) carries a subject."""
+
+    def __init__(self, subject="", **kw):
+        super().__init__(**kw)
+        self.subject = subject
+
+    def conversation_details(self, conversation_id):
+        d = super().conversation_details(conversation_id)
+        d["additional_attributes"] = {"mail_subject": self.subject}
+        return d
+
+
+def test_our_reply_in_the_labelled_conversation_blocks_learning():
+    # 12-11, Aon #3642: Marta answered, the customer's Out-of-Office came back,
+    # and labelling that autoreply taught the customer as spam.
+    reply = {"id": 2, "message_type": 1, "private": False, "content": "Hi Noemia, switched."}
+    client = SubjectClient(subject="FW: March 2027 ACIA Capstone Registration",
+                           threads={9: [reply]})
+    assert spam.learn_from_label(client, 9) == "has_real_mail"
+    assert client.resolved == [9]  # the conversation itself is still resolved
+
+
+def test_an_autoreply_is_from_a_correspondent():
+    client = SubjectClient(subject="Automatic reply: ACTEX Ship Notice ACTX1281916-1")
+    assert spam.learn_from_label(client, 9) == "has_real_mail"
+
+
+def test_a_colleagues_calendar_mail_elsewhere_blocks_learning():
+    # 10-29: a calendar acceptance taught a colleague's personal address as spam.
+    accepted = {"id": 4, "labels": ["spampromo"],
+                "additional_attributes": {"mail_subject": "Accepted: PT team X-mas launch"}}
+    client = Client(email="colleague@gmail.example", others=[accepted])
+    assert spam.learn_from_label(client, 9) == "has_real_mail"
+
+
+def test_a_reply_thread_elsewhere_blocks_learning():
+    thread = {"id": 4, "labels": [],
+              "additional_attributes": {"mail_subject": "Re: Request to upload more codes"}}
+    client = Client(others=[thread])
+    assert spam.learn_from_label(client, 9) == "has_real_mail"
+
+
+def test_a_plain_broadcast_still_learns():
+    client = SubjectClient(subject="Black Friday: 30% off",
+                           others=[{"id": 4, "labels": [],
+                                    "additional_attributes": {"mail_subject": "Cyber sale"}}])
+    assert spam.learn_from_label(client, 9) == "learned"
