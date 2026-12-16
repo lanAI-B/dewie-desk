@@ -96,6 +96,22 @@ Before `sidekiq` ever starts on a copy, or it will read real mailboxes and can s
 Also switch off the copy's webhook. The real move restores a fresh dump over the practice one, with
 an empty redis.
 
+### The practice run on Frankie (Lana's yes, 12-16)
+
+- It runs **beside** the desk already on Frankie, never over it. That one is Lana's own (her Gmail).
+  New Docker project `desk-move-test`, own volumes, ports 3101 / 5436 / 6380, all on 127.0.0.1.
+- Wren makes the dump and the storage file. They cross the local network directly: never through git,
+  chat or the agent room.
+- Before anything but postgres starts: mail off, webhook off.
+- When block 1 is ticked, the project, its volumes and the copied files are deleted.
+
+### Where the machines are (checked 12-16)
+
+ACTEX Box (192.168.50.7) and Frankie (192.168.50.58) share one local network and one outside address.
+So reading databases elsewhere keeps working for both: same address, same allow-list. Paul's server
+calling **in** to the bridge is the other direction, and is block 2's question, along with whether the
+drafter moves with the bridge (Lana decides).
+
 ### Block 1 is done when
 
 - [ ] Wren confirms the production `.env` names against the split above (names only, no values).
