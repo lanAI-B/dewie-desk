@@ -120,9 +120,69 @@ drafter moves with the bridge (Lana decides).
 - [ ] Lana logs in with her usual password.
 - [ ] We've run it once ourselves, before asking Paul to.
 
+### Wren's answers for block 1 (HB #377, #378)
+
+- `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` is set. The `ACTIVE_RECORD_ENCRYPTION_*` keys are **not**, so mailbox
+  logins are readable in the dump.
+- Production `.env` has no AI keys, `DESK_*` or `CLOUDSQL_*`. Also staying on ACTEX Box:
+  `CHATWOOT_ACCOUNT_ID`, `CHATWOOT_API_URL`, `CHATWOOT_BASE_URL`, `DEWIE_BRAIN_PATH`.
+- Practice files are ready on ACTEX Box. Count check: 4,293 conversations, 18,381 messages.
+- Pause the bridges together with `rails`; their writes fail while the desk is down.
+
+## Block 2: the bridge (Thu 12-17)
+
+### What it does
+
+The desk calls the bridge when something happens (a new message, a label). The bridge calls the desk back
+to leave notes and drafts. It also syncs replies sent from Outlook, learns spam, captures orders, and
+(8625) sends Dewie's automated mail.
+
+### Does the drafter move? Andrew's recommendation: no. Lana decides.
+
+The bridge loads the drafter, the classifier and order capture straight from the DewieOps checkout
+(`dewie_brain.drafter`, `.desk`, `.order_capture`, `.db`). Moving it means moving Dewie: his code, AI keys,
+Cloud SQL and store database access, all onto a server we don't run. Splitting the two would mean
+building a new connection between them. So bridge and drafter stay together, on ACTEX Box, and move
+together the day Dewie does.
+
+### The way in: a tunnel, two paths only
+
+The server has to reach port 8624 on ACTEX Box. ACTEX Box already runs a Cloudflare tunnel, which needs no
+open port at home. Add one hostname to it that passes **only** `/webhook` and `/chatwoot/webhook`.
+Never `/health` or `/internal/*`: `/internal` can send mail to customers.
+Every call is already signed, and the bridge refuses unsigned ones and ones over 5 minutes old (so both
+clocks must be right). With a public hostname, `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` isn't needed on Paul's
+server.
+
+### The catch: the move creates a new way to lose work
+
+Chatwoot sends each webhook **once**. It doesn't try again (read in v4.16.1; check on 4.20.3).
+
+- **Today** the desk and the bridge share a box. If it's off, both are off, and when they come back the
+  desk fetches the mail it missed and tells the bridge about it.
+- **After the move** the desk stays up while ACTEX Box is off. Tickets keep arriving and the bridge never
+  hears about them. Adding `dewie-draft` to one of those later does nothing: the bridge answers
+  `no_recorded_inbound`. Spam and order capture miss them too.
+
+ACTEX Box was off for 33 hours on 12-12/13 and crashed on 12-14, so this would happen.
+
+### Dev worth doing before the cutover (the only new work in this block)
+
+1. **Catch-up:** when the bridge starts, and every few minutes, ask the desk for messages since the last
+   one it saw, and run them through the same door as a webhook. Duplicates are already skipped.
+2. **Label on an unknown ticket:** look the ticket up in the desk instead of giving up.
+
+### Block 2 is done when
+
+- [ ] Lana decides: the drafter stays with the bridge.
+- [ ] The dev above is built, reviewed and tested: bridge off, three messages arrive, bridge on, all three
+      are picked up once.
+- [ ] Wren confirms how the tunnel is set up and that it can limit paths.
+- [ ] Paul confirms the server can call an outside web address.
+
 ## Parked for later blocks
 
-- 2: webhook route to 192.168.50.7:8624; hard-coded `127.0.0.1:3000` in `scripts/support_round.py`.
+- 3: hard-coded `127.0.0.1:3000` in `scripts/support_round.py`.
 - 3: read-only Postgres would expose mailbox logins. Give Wren a narrow view or use the API. Readers
   today: `sent_sync.py`, `m365_mailbox_probe.py`, `support_round.py`, `chatwoot_sync_check.py`.
 - 4: the new redirect address in the Azure app before re-authorizing Actuarial University. 365 ends
