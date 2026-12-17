@@ -81,3 +81,24 @@ Nothing here has to be built before the move. This is what the review should kno
 - The bridge's own counters (`_metrics`) live in memory and **reset at every restart**. They can't
   give 30 days. Friday's numbers will come from the bridge logs and the SQLite tables (dates and
   counts only), cross-checked against Chatwoot's own records where they exist.
+
+### Added 12-17 afternoon: order capture, from the live desk (Lana: "Dewie thinks everything is an order")
+
+- **What happened:** two `dewie-draft` requests today (#4512, an extension price question; #4467, "I want
+  to buy this book" from the site chat) were classed ORDER. Capture took them, and **when capture
+  takes a message, the reply draft is suppressed by design** (`main.py`: capture runs before the
+  drafter; `order_capture.py`: "the runner suppresses the reply draft"). So Lana got "no reply was
+  drafted" instead of a reply.
+- **It isn't new:** `order_packets` holds 9 captures since 10-15: 3 NEW, 4 EXTENSION, 2 PG. **None was
+  ever exported or used to place an order** (7 still `pending`, 2 `superseded`). Every one of them
+  cost a draft.
+- **It can't find the prior order on its own:** the prior order comes only from a number written in
+  the email. It never looks the customer up by email (`get_orders_by_email` exists). #4512's order,
+  ACT 1275516, has the customer's exact email, and capture still wrote "prior order unknown, store
+  unknown".
+- **My view for the review:** capture as built doesn't earn its place. Either retire it, or make it
+  run **alongside** the draft, never instead of it, and only for a concrete order (items plus
+  payment, PO or address), not for an intent or a price question. #100130 is the same flaw from the
+  other side.
+- **Short term:** `BRIDGE_ORDER_CAPTURE=false` in the bridge `.env`. It takes effect on the next 8624
+  restart, which is already owed for the spam learner. Lana's go.
