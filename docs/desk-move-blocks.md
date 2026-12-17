@@ -4,19 +4,19 @@ Lana + Andrew, started 2026-12-16. Wren's handoff page for Paul is the source; t
 one part at a time. Paul has not seen the page. He gets it after block 6, with everything below
 folded in. If a day gets eaten, the dates slide and the order stays.
 
-| Block | Day | The one question it answers |
+| Block | When | The one question it answers |
 |---|---|---|
-| 1 | Wed 12-16 | How does the plain desk move, with its data and keys? |
-| 2 | Thu 12-17 | How do the bridges (8624, 8625) keep working from the office box? |
-| 3 | Fri 12-18 | What do Wren and Dewie need to reach the desk? |
-| 4 | Mon 12-21 | Which mailboxes move when, and what does 365 change? |
-| 5 | Tue 12-22 | Cutover day: practice, window, tests, way back, who owns what |
-| 6 | Wed 12-23 | Rewrite Paul's page. Lana reads it, then it goes to him |
+| 1 | Wed 12-16, practice run still to do | How does the plain desk move, with its data and keys? |
+| 2 | Thu 12-17 to Wed 12-23 | What is the bridge, really, and what should it become? |
+| 3 | After Christmas | What do Wren and Dewie need to reach the desk? |
+| 4 | After Christmas | Which mailboxes move when, and what does 365 change? |
+| 5 | After Christmas | Cutover day: practice, window, tests, way back, who owns what |
+| 6 | Early January | Rewrite Paul's page. Lana reads it, then it goes to him |
 
 The cutover itself: January, on Paul's date.
 
-**Ask Paul early (block 2 depends on it):** is the server on the office network with ACTEX Box or
-off-site, and what will the domain be?
+**Ask Paul early:** what will the domain be, and when does he want to start? He's moving mailboxes to 365
+now, so he should know a plan is coming.
 
 **Until then, dev is dammed.** Finish: the QA pass on `qa/current`, the spam learner, the day-close
 review. New work only if it serves this move.
@@ -109,8 +109,7 @@ an empty redis.
 
 ACTEX Box (192.168.50.7) and Frankie (192.168.50.58) share one local network and one outside address.
 So reading databases elsewhere keeps working for both: same address, same allow-list. Paul's server
-calling **in** to the bridge is the other direction, and is block 2's question, along with whether the
-drafter moves with the bridge (Lana decides).
+calling **in** to the bridge is the other direction, and is block 2's question.
 
 ### Block 1 is done when
 
@@ -129,56 +128,63 @@ drafter moves with the bridge (Lana decides).
 - Practice files are ready on ACTEX Box. Count check: 4,293 conversations, 18,381 messages.
 - Pause the bridges together with `rails`; their writes fail while the desk is down.
 
-## Block 2: the bridge (Thu 12-17)
+## Block 2: the bridge, one solid week (12-17 to 12-23)
 
-### What it does
+Lana, 12-17: the bridge is essentially a band-aid, so give it a week and look at what it really is.
+Andrew and Wren do the review together. **No building this week.** It ends with one page and one decision.
 
-The desk calls the bridge when something happens (a new message, a label). The bridge calls the desk back
-to leave notes and drafts. It also syncs replies sent from Outlook, learns spam, captures orders, and
-(8625) sends Dewie's automated mail.
+### Settled (Lana, 12-17)
 
-### Does the drafter move? Andrew's recommendation: no. Lana decides.
+- Dewie stays on ACTEX Box for now, and the drafter stays with him.
+- **Spam learning and analytics stay in house.** A provider filter never fully replaces them.
+- An MCP connector comes after the move, if at all. It lets an agent act in the desk; it doesn't tell
+  Dewie that something new arrived.
 
-The bridge loads the drafter, the classifier and order capture straight from the DewieOps checkout
-(`dewie_brain.drafter`, `.desk`, `.order_capture`, `.db`). Moving it means moving Dewie: his code, AI keys,
-Cloud SQL and store database access, all onto a server we don't run. Splitting the two would mean
-building a new connection between them. So bridge and drafter stay together, on ACTEX Box, and move
-together the day Dewie does.
+### What the review has to answer
 
-### The way in: a tunnel, two paths only
+For each piece: what does it do, who would notice if it stopped, and where should it live?
+The last column is Andrew's starting guess, there to be argued with.
 
-The server has to reach port 8624 on ACTEX Box. ACTEX Box already runs a Cloudflare tunnel, which needs no
-open port at home. Add one hostname to it that passes **only** `/webhook` and `/chatwoot/webhook`.
-Never `/health` or `/internal/*`: `/internal` can send mail to customers.
-Every call is already signed, and the bridge refuses unsigned ones and ones over 5 minutes old (so both
-clocks must be right). With a public hostname, `SAFE_FETCH_ALLOW_PRIVATE_NETWORK` isn't needed on Paul's
-server.
+| Piece | Code | Starting guess |
+|---|---|---|
+| Drafts (label) | `main.py`, `thread.py`, `attachments.py` | Dewie's. Stays |
+| Order capture | `main.py` -> `dewie_brain.order_capture` | Dewie's. Stays |
+| Spam learning | `spam.py` | Stays, in house |
+| Analytics | Wren: where does this live today? | Stays, in house |
+| Desk replies -> Sent folder | `sent_copy.py` | Goes when a mailbox is on 365. Test on ActU first |
+| Outlook replies -> desk notes | `sent_sync.py` | Needed until everyone replies from the desk. 365 doesn't replace it: Chatwoot reads only the inbox, and ActU is on 365 and still needs it |
+| Putting stray replies back on their ticket | `rethread.py` | Open: how often does it fire? |
+| Dewie's automated mail (8625) | `outbound.py`, `conversations.py` | Stays. Could it call the desk directly? |
 
-### The catch: the move creates a new way to lose work
+### The main question: doorbell, or look for himself?
 
-Chatwoot sends each webhook **once**. It doesn't try again (read in v4.16.1; check on 4.20.3).
+**Today, the doorbell.** Chatwoot calls the bridge once per event and doesn't retry (read in v4.16.1; check on
+4.20.3). Today both share a box, so both go off together and catch up together. After the move the desk
+stays up while ACTEX Box is off, and whatever arrives then is lost to Dewie: no spam check, no order
+capture, and a `dewie-draft` label added later answers `no_recorded_inbound`. That box was off for 33
+hours on 12-12/13 and crashed on 12-14.
 
-- **Today** the desk and the bridge share a box. If it's off, both are off, and when they come back the
-  desk fetches the mail it missed and tells the bridge about it.
-- **After the move** the desk stays up while ACTEX Box is off. Tickets keep arriving and the bridge never
-  hears about them. Adding `dewie-draft` to one of those later does nothing: the bridge answers
-  `no_recorded_inbound`. Spam and order capture miss them too.
+**Proposed, from Lana's "we have schedule": Dewie checks the desk himself** every minute or two. What's new
+since last time? Which tickets have `dewie-draft`?
 
-ACTEX Box was off for 33 hours on 12-12/13 and crashed on 12-14, so this would happen.
+- Nothing is lost while the box is off.
+- Paul's server never needs a way into ACTEX Box: no tunnel and no open port.
+- Cost: drafts arrive a minute or two later.
+- To prove: the desk's API can answer "what changed since X" cheaply, including labels and replies; and
+  two checks at once never draft twice.
 
-### Dev worth doing before the cutover (the only new work in this block)
+If checking doesn't hold up, the fallback is the doorbell through ACTEX Box's existing Cloudflare tunnel,
+limited to `/webhook`, plus a catch-up on start. Never expose `/internal/*`: it can send mail to customers.
 
-1. **Catch-up:** when the bridge starts, and every few minutes, ask the desk for messages since the last
-   one it saw, and run them through the same door as a webhook. Duplicates are already skipped.
-2. **Label on an unknown ticket:** look the ticket up in the desk instead of giving up.
+### The week
 
-### Block 2 is done when
-
-- [ ] Lana decides: the drafter stays with the bridge.
-- [ ] The dev above is built, reviewed and tested: bridge off, three messages arrive, bridge on, all three
-      are picked up once.
-- [ ] Wren confirms how the tunnel is set up and that it can limit paths.
-- [ ] Paul confirms the server can call an outside web address.
+| Day | What | Who |
+|---|---|---|
+| Thu 12-17 | Wren's findings from reading the tasks; agree on the list of pieces | both |
+| Fri 12-18 | Real numbers from the live bridge, last 30 days: how often does each piece fire, and fail? | Wren |
+| Mon 12-21 | Can the desk's API do "what changed since X"? Try it on the practice copy, read-only | Andrew |
+| Tue 12-22 | Each argues against the other's plan | both |
+| Wed 12-23 | One page for Lana: keep, retire, rebuild; one decision | Andrew |
 
 ## Parked for later blocks
 
