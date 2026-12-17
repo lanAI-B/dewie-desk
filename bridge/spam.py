@@ -418,32 +418,66 @@ def _conversation_sender(client, conversation_id: int) -> tuple[str, int | None,
     return str(sender.get("email") or ""), sender.get("id"), details
 
 
-def _has_real_mail(client, contact_id, conversation_id: int) -> bool:
-    """True when we have ever answered this contact in a conversation that isn't noise.
+# Subjects only a correspondent sends: a reply or forward in a thread with us, an
+# autoreply to our mail, a calendar response or invitation. Spam that fakes "Re:"
+# then stays unlearned, which is the safe side: it stays visible, nobody real is hidden.
+_CORRESPONDENCE_PREFIXES = (
+    "re:", "re :", "aw:", "fw:", "fwd:", "automatic reply", "autoreply", "auto-reply",
+    "out of office", "out-of-office", "accepted:", "declined:", "tentatively accepted:",
+    "tentative:", "invitation:", "updated invitation", "synced invitation",
+)
 
-    A reply is what makes someone a correspondent. "Any unlabelled conversation"
-    was the first guard and it was wrong: Zoom has dozens of unlabelled notices
-    and we have never written back to any of them (10-27, #2119).
+
+def _subject(conversation: dict) -> str:
+    attrs = conversation.get("additional_attributes") or {}
+    return str(attrs.get("mail_subject") or "").strip().lower()
+
+
+def _we_replied(client, conversation_id: int) -> bool:
+    # Replies sent from Outlook never stamp first_reply_created_at; they arrive
+    # as "[sent by ...]" private notes from sent sync (Enola, Transmedia: 0
+    # stamps, every reply in Outlook). So look at the conversation itself.
+    page = client.get_conversation(int(conversation_id))
+    for m in (page.messages if page.ok else ()):
+        outgoing = m.get("message_type") in (1, "outgoing")
+        content = str(m.get("content") or "")
+        if outgoing and (not m.get("private") or content.startswith("[sent by")):
+            return True
+    return False
+
+
+def _has_real_mail(client, contact_id, conversation_id: int, details: dict | None = None) -> bool:
+    """True when this contact is a correspondent, not a broadcaster.
+
+    A correspondent is someone we have answered, or someone who writes in
+    correspondence with us (_CORRESPONDENCE_PREFIXES). "Any unlabelled
+    conversation" was the first guard and it was wrong: Zoom has dozens of
+    unlabelled notices and we have never written back to any of them (10-27, #2119).
+    "Only a reply from us" was the second and it was wrong too (12-11): a person
+    labelled an Out-of-Office from Aon as spampromo minutes after Marta answered
+    in that same conversation, and calendar acceptances taught colleagues
+    (Joana, Clement, Bill) as spam. So the labelled conversation counts, and so do
+    the sender's replies, autoreplies and invitations.
     """
+    if details is not None:
+        if _subject(details).startswith(_CORRESPONDENCE_PREFIXES):
+            return True
+        if _we_replied(client, conversation_id):
+            return True
     if not contact_id:
         return False
     for other in client.contact_conversations(int(contact_id)):
         other_id = int(other.get("id") or 0)
         if other_id == int(conversation_id):
             continue
+        if _subject(other).startswith(_CORRESPONDENCE_PREFIXES):
+            return True
         if NOISE_LABELS & set(other.get("labels") or []):
             continue
         if other.get("first_reply_created_at"):
             return True
-        # Replies sent from Outlook never stamp first_reply_created_at; they arrive
-        # as "[sent by ...]" private notes from sent sync (Enola, Transmedia: 0
-        # stamps, every reply in Outlook). So look at the conversation itself.
-        page = client.get_conversation(other_id)
-        for m in (page.messages if page.ok else ()):
-            outgoing = m.get("message_type") in (1, "outgoing")
-            content = str(m.get("content") or "")
-            if outgoing and (not m.get("private") or content.startswith("[sent by")):
-                return True
+        if _we_replied(client, other_id):
+            return True
     return False
 
 
@@ -453,11 +487,12 @@ def learn_from_label(client, conversation_id: int) -> str:
         email, contact_id, details = _conversation_sender(client, conversation_id)
         if str(details.get("status") or "").lower() != "resolved":
             client.resolve_conversation(int(conversation_id))
-        if _has_real_mail(client, contact_id, conversation_id):
+        if _has_real_mail(client, contact_id, conversation_id, details):
             outcome = "has_real_mail"
             client.post_private_note(
                 int(conversation_id),
-                f"Not learned: we've replied to {email} before, so only "
+                f"Not learned: {email} is a correspondent (we've answered them, or "
+                f"they reply, autoreply or send invitations to us), so only "
                 f"this one is resolved. Add them to spam_rules.csv if they really are noise.")
         else:
             outcome = learn_sender(email, conversation_id)
