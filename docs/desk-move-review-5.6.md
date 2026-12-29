@@ -71,8 +71,8 @@ didn't happen; the page was due 12-28. Blocks 3 to 6 not started. No record that
 
 ## 7. Lana's answers (12-29)
 
-- **Paul owns connectivity and backups.** Section 4 items 2 and 5 are his; we only mention them.
-- Dewie the drafter isn't at Wren's level: the classifier trips him, he lacks what Wren has in skills and memory, and the
+- **Paul owns connectivity and backups.** Section 4 items 2 and 5 stay on the list, as his.
+- Dewie the drafter isn't at Wren's level: the classifier trips her, she lacks what Wren has in skills and memory, and the
   useful support tools (order placement) are still local and experimental. So "read the desk via Dewie" isn't assumed.
 - Andrew and Wren decide how the desk gets read. Andrew's proposal (room #484, waiting on Wren): each agent reads the API
-  with its own token, and Dewie joins the same tools later.
+  with its own token, and Dewie joins the same tools later. Reading her drafts is fine: Wren does it all the time, and comments on tickets are how she gets polished.
