@@ -7,7 +7,7 @@ import pytest
 
 import mail_check
 from chatwoot import ChatwootError
-from mail_check import Desk, Mail, check, main, parse_header_fetch
+from mail_check import Desk, Mail, Mailbox, check, main, parse_header_fetch, wanted_folder
 from sent_sync import ChatwootToken
 
 NOW = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
@@ -53,7 +53,7 @@ class FakeDesk:
 
 
 def reader(*mails, blank=0):
-    return lambda config, since, access_token="": (list(mails), blank)
+    return lambda config, since, access_token="": Mailbox(list(mails), blank)
 
 
 def test_a_mail_that_is_not_on_the_desk_is_missing():
@@ -92,7 +92,7 @@ def test_an_unreadable_mailbox_is_a_problem_and_hides_no_other():
     def read(config, since, access_token=""):
         if config.username.startswith("abs"):
             raise OSError("LOGIN abs@store.test pw rejected")
-        return [mail("lost@x")], 0
+        return Mailbox([mail("lost@x")])
 
     result = check(env, desk=FakeDesk(inboxes={1: "ABS", 3: "ACTEX"}), now=NOW, read=read)
     assert result.problems == ["abs: not checked (OSError)"]  # the server's text can echo a password
@@ -134,7 +134,7 @@ def test_the_microsoft_mailbox_is_read_with_its_token():
 
     def read(config, since, access_token=""):
         used.append(access_token)
-        return [], 0
+        return Mailbox()
 
     check(AL, desk=FakeDesk(inboxes={6: "AL"}), now=NOW, read=read,
           token_source=lambda inbox: ChatwootToken("al@store.test", "tok", NOW + timedelta(hours=1)))
@@ -218,3 +218,47 @@ def test_the_alert_has_no_default_recipient(monkeypatch):
     monkeypatch.setattr(utils, "discord_dm", lambda text, to: seen.append(to))
     mail_check.send_alert("x", {})
     assert seen == [""]
+
+
+@pytest.mark.parametrize("name, flags, wanted", [
+    ("INBOX", (), True),
+    ("INBOX.Archive.2026 Q4", (), True),
+    ("Archive", ("\\Archive",), True),
+    ("INBOX.Sent", (), False),
+    ("Sent Items", (), False),
+    ("Verzonden", ("\\Sent",), False),
+    ("INBOX.Trash.old", (), False),
+    ("Parent", ("\\Noselect",), False),
+])
+def test_which_folders_are_read(name, flags, wanted):
+    assert wanted_folder(name, ".", flags) is wanted
+
+
+def test_filed_mail_skips_our_own_replies_and_old_mail_moved_today():
+    meta = b'1 (UID 5 INTERNALDATE "28-Dec-2026 18:00:00 +0000" BODY[HEADER.FIELDS (X)] {90}'
+
+    def raw(mid, sender, date):
+        return meta, f"Message-ID: <{mid}>\r\nFrom: {sender}\r\nDate: {date}\r\n\r\n".encode()
+
+    data = [raw("ours@x", "ABS@store.test", "Mon, 28 Dec 2026 18:00:00 +0000"),
+            raw("old@x", "c@x.test", "Mon, 02 Mar 2026 18:00:00 +0000"),
+            raw("undated@x", "c@x.test", "nonsense"),
+            raw("lost@x", "c@x.test", "Mon, 28 Dec 2026 18:00:00 +0000")]
+    mails, _ = parse_header_fetch(data, "INBOX.Archive", dated_after=NOW - timedelta(days=8),
+                                  own_address="abs@store.test")
+    assert [(m.message_id, m.folder) for m in mails] == [("undated@x", "INBOX.Archive"), ("lost@x", "INBOX.Archive")]
+
+
+def test_a_folder_that_cannot_be_read_is_a_problem_but_the_rest_counts():
+    def read(config, since, access_token=""):
+        return Mailbox([mail("lost@x")], 0, ["INBOX.Odd"])
+
+    result = check(ENV, desk=FakeDesk(), now=NOW, read=read)
+    assert result.problems == ["abs: folder not read: INBOX.Odd"]
+    assert len(result.missing) == 1 and result.exit_code == 2
+
+
+def test_the_alert_says_when_the_desk_will_not_fetch_it():
+    lost = Mail("lost@x", "c@x.test", "Return", NOW - timedelta(days=2), "INBOX.Archive")
+    result = check(ENV, desk=FakeDesk(), now=NOW, read=reader(lost))
+    assert "filed in INBOX.Archive" in mail_check.format_report(result, result.missing)

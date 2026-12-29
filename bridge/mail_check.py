@@ -1,4 +1,4 @@
-"""Compare each mailbox's INBOX with the desk, and say so when a mail never arrived.
+"""Compare each mailbox with the desk, and say so when a mail never arrived.
 
 Why: ACTEX Box was off from 12-12 to 12-13, and a customer's reply never reached the desk.
 Chatwoot only searches its mailboxes for mail "SINCE yesterday" (UTC), so a longer outage
@@ -7,6 +7,8 @@ a mail that keeps failing to import, disappears the same quiet way.
 
 This compares Message-IDs, not how old the newest message is. It reads only:
 
+* Every folder is read except Sent, Drafts, Junk and Trash: people file mail away, and Chatwoot
+  itself only ever looks in INBOX (Wren found two lost mails in an archive folder, 12-29).
 * The mailbox is opened with EXAMINE and headers are read with BODY.PEEK, so nothing is
   marked read, moved or changed.
 * The desk is read through its API (GET only), so this keeps working when the desk moves
@@ -39,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email import message_from_bytes
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import sent_sync
@@ -55,22 +58,35 @@ MESSAGE_PAGE = 100  # Chatwoot's page size for messages?after=
 MAX_PAGES = 200
 LINES_IN_ALERT = 10
 STATE_FILE = Path(__file__).resolve().parent.parent / "data" / "mail-check.json"
-_HEADERS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT)])"
+_HEADERS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE)])"
+_SKIP_FLAGS = {"\\noselect", "\\nonexistent", "\\sent", "\\drafts", "\\junk", "\\trash", "\\all"}
+_SKIP_NAMES = {"sent", "sent items", "sent messages", "drafts", "junk", "junk email", "junk e-mail", "spam",
+               "trash", "deleted items", "deleted messages", "outbox"}
 _AUTOMATED = re.compile(r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce)", re.I)
 
 
 @dataclass(frozen=True)
 class Mail:
-    """One INBOX message, headers only."""
+    """One message in the mailbox, headers only."""
 
     message_id: str
     sender: str
     subject: str
     arrived: datetime
+    folder: str = "INBOX"
 
     @property
     def automated(self) -> bool:
         return bool(_AUTOMATED.match(self.sender))
+
+
+@dataclass
+class Mailbox:
+    """What one mailbox holds, and which folders could not be read."""
+
+    mails: list[Mail] = field(default_factory=list)
+    without_id: int = 0
+    unreadable: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -89,8 +105,13 @@ class Result:
 # ── The mailbox ───────────────────────────────────────────────────────────────
 
 
-def parse_header_fetch(data) -> tuple[list[Mail], int]:
-    """Turn an imaplib FETCH answer into mails, and count the ones with no Message-ID."""
+def parse_header_fetch(data, folder: str = "INBOX", dated_after: datetime | None = None,
+                       own_address: str = "") -> tuple[list[Mail], int]:
+    """Turn an imaplib FETCH answer into mails, and count the ones with no Message-ID.
+
+    ``dated_after`` and ``own_address`` are for folders people file mail into: some mail
+    programs give a moved mail a new arrival time, and our own replies get filed there too.
+    """
     mails: list[Mail] = []
     without_id = 0
     for item in data or []:
@@ -100,46 +121,92 @@ def parse_header_fetch(data) -> tuple[list[Mail], int]:
         if when is None:
             raise ValueError("internaldate_missing")
         headers = message_from_bytes(item[1])
+        sender = sent_sync._address(decode_header_text(headers.get("From")))
+        if own_address and sender == own_address.lower():
+            continue
+        if dated_after is not None and _older(headers.get("Date"), dated_after):
+            continue
         message_id = normalize_message_id(headers.get("Message-ID"))
         if not message_id:
             without_id += 1
             continue
         mails.append(Mail(
             message_id=message_id,
-            sender=sent_sync._address(decode_header_text(headers.get("From"))),
+            sender=sender,
             subject=decode_header_text(headers.get("Subject")),
             arrived=datetime.fromtimestamp(time.mktime(when), tz=timezone.utc),
+            folder=folder,
         ))
     return mails, without_id
 
 
-def read_inbox(config, since: datetime, *, access_token: str = "",
-               folder: str = "INBOX") -> tuple[list[Mail], int]:
-    """Headers of everything that arrived in ``folder`` since that day. Read-only."""
+def _older(date_header, moment: datetime) -> bool:
+    try:
+        sent = parsedate_to_datetime(date_header)
+    except (TypeError, ValueError):
+        return False  # no usable date: keep it, a false alarm beats a lost customer
+    return (sent if sent.tzinfo else sent.replace(tzinfo=timezone.utc)) < moment
+
+
+def wanted_folder(name: str, delim: str, flags) -> bool:
+    """Everything a person might file customer mail into."""
+    if name.upper() == "INBOX":
+        return True
+    if {str(f).lower() for f in flags} & _SKIP_FLAGS:
+        return False
+    parts = name.split(delim) if delim else [name]
+    return not any(part.strip().lower() in _SKIP_NAMES for part in parts)
+
+
+def read_mailbox(config, since: datetime, *, access_token: str = "") -> Mailbox:
+    """Headers of everything that arrived since then, in every folder that matters. Read-only."""
     from imap_tools import MailBox
 
     box = MailBox(config.host, config.port, timeout=IMAP_TIMEOUT_SECONDS)
     opened = (box.xoauth2(config.username, access_token, initial_folder=None) if access_token
               else box.login(config.username, config.password, initial_folder=None))
+    found = Mailbox()
+    seen: dict[str, Mail] = {}
     with opened as mailbox:
-        mailbox.folder.set(folder, readonly=True)
-        # One day earlier than asked: the server reads SINCE in its own time zone.
-        day = (since - timedelta(days=1)).strftime("%d-%b-%Y")
-        status, found = mailbox.client.uid("SEARCH", None, "SINCE", day)
+        folders = [f.name for f in mailbox.folder.list() if wanted_folder(f.name, f.delim, f.flags)]
+        if not any(name.upper() == "INBOX" for name in folders):
+            raise RuntimeError("inbox_not_listed")
+        for folder in sorted(folders, key=lambda name: name.upper() != "INBOX"):
+            try:
+                mails, blank = _read_folder(mailbox, folder, since, config.username)
+            except (imaplib.IMAP4.abort, OSError):
+                raise  # the connection is gone: the whole mailbox is unchecked
+            except Exception as exc:
+                log.warning("folder not read mailbox=%s error=%s", config.label, type(exc).__name__)
+                found.unreadable.append(folder)
+                continue
+            found.without_id += blank
+            for mail in mails:
+                seen.setdefault(mail.message_id, mail)
+    found.mails = [m for m in seen.values() if m.arrived >= since]
+    return found
+
+
+def _read_folder(mailbox, folder: str, since: datetime, own_address: str) -> tuple[list[Mail], int]:
+    mailbox.folder.set(folder, readonly=True)
+    # One day earlier than asked: the server reads SINCE in its own time zone.
+    earlier = since - timedelta(days=1)
+    status, found = mailbox.client.uid("SEARCH", None, "SINCE", earlier.strftime("%d-%b-%Y"))
+    if status != "OK":
+        raise RuntimeError("search_failed")
+    filed = {} if folder.upper() == "INBOX" else {"dated_after": earlier, "own_address": own_address}
+    uids = (found[0] or b"").split()
+    mails: list[Mail] = []
+    without_id = 0
+    for start in range(0, len(uids), HEADER_BATCH):
+        batch = b",".join(uids[start:start + HEADER_BATCH]).decode()
+        status, data = mailbox.client.uid("FETCH", batch, _HEADERS)
         if status != "OK":
-            raise RuntimeError("search_failed")
-        uids = (found[0] or b"").split()
-        mails: list[Mail] = []
-        without_id = 0
-        for start in range(0, len(uids), HEADER_BATCH):
-            batch = b",".join(uids[start:start + HEADER_BATCH]).decode()
-            status, data = mailbox.client.uid("FETCH", batch, _HEADERS)
-            if status != "OK":
-                raise RuntimeError("fetch_failed")
-            some, blank = parse_header_fetch(data)
-            mails += some
-            without_id += blank
-    return [m for m in mails if m.arrived >= since], without_id
+            raise RuntimeError("fetch_failed")
+        some, blank = parse_header_fetch(data, folder, **filed)
+        mails += some
+        without_id += blank
+    return mails, without_id
 
 
 # ── The desk ──────────────────────────────────────────────────────────────────
@@ -190,7 +257,7 @@ class Desk:
 
 def check(environ=None, *, desk, days: int = DEFAULT_DAYS,
           grace_minutes: int = DEFAULT_GRACE_MINUTES, now: datetime | None = None,
-          read=read_inbox, token_source=sent_sync.chatwoot_access_token) -> Result:
+          read=read_mailbox, token_source=sent_sync.chatwoot_access_token) -> Result:
     env = environ if environ is not None else os.environ
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=days)
@@ -225,9 +292,10 @@ def check(environ=None, *, desk, days: int = DEFAULT_DAYS,
             token = ""
             if getattr(config, "auth", "") == AUTH_CHATWOOT_OAUTH:
                 token = _fresh_token(config, token_source, now)
-            mails, blank = read(config, since, access_token=token)
-            result.without_id += blank
-            due = [m for m in mails if m.arrived <= now - timedelta(minutes=grace_minutes)]
+            box = read(config, since, access_token=token)
+            result.without_id += box.without_id
+            result.problems += [f"{label}: folder not read: {name}" for name in box.unreadable]
+            due = [m for m in box.mails if m.arrived <= now - timedelta(minutes=grace_minutes)]
             absent = [m for m in due if m.message_id not in on_desk]
             by_sender = {s: desk.ids_from_sender(s) for s in {m.sender for m in absent} if s}
         except Exception as exc:  # one unreadable mailbox must not hide the others
@@ -288,6 +356,8 @@ def format_report(result: Result, missing, *, limit: int | None = None) -> str:
         lines.append(f"**{len(missing)} email(s) in the mailbox that never reached the desk**")
         for label, mail in missing[:limit]:
             tail = " (automated)" if mail.automated else ""
+            if mail.folder.upper() != "INBOX":
+                tail += f" · filed in {mail.folder}, so the desk won't fetch it"
             lines.append(f"- {label.upper()} · arrived {mail.arrived:%a %m-%d %H:%M} UTC · "
                          f"{mail.sender or 'no sender'} · {mail.subject[:80] or 'no subject'}{tail}")
         if limit is not None and len(missing) > limit:

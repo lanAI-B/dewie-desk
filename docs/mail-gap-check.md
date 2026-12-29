@@ -1,7 +1,7 @@
 # Customer mail that never reaches the desk
 
 **What happened:** ACTEX Box was off from Sat 12-12 12:31 to Sun 12-13 21:45 ET. A customer's reply from that Saturday
-never reached the desk (ABS 1115503, desk #2449), and they waited 17 days. Chatwoot 4.20.3 searches its mailboxes
+never reached the desk (ABS 1115503, desk #2449), and they waited 17 days. Two ACTEX customers lost mail the same way. Chatwoot 4.20.3 searches its mailboxes
 `SINCE` yesterday, in UTC (`Imap::BaseFetchEmailService#since`). Older mail is never looked at again, with no error.
 Wren found the cause.
 
@@ -10,7 +10,7 @@ fails to import 3 times is skipped for 6 hours, so it can fall out of the window
 
 ## 1. The alarm: `bridge/mail_check.py`
 
-Compares Message-IDs in each mailbox's INBOX with the desk, last 7 days. Read-only on both sides, and it reads the desk
+Compares Message-IDs in each mailbox with the desk, last 7 days, in every folder except Sent, Drafts, Junk and Trash. Read-only on both sides, and it reads the desk
 through the API, so it survives the move to Paul's server. The one exception is the ActU mailbox: its Microsoft token still
 comes from Chatwoot's database, like sent sync's.
 
@@ -20,7 +20,10 @@ comes from Chatwoot's database, like sent sync's.
 
 - Exit 0: all there. 1: mail missing. 2: something could not be checked. It never says "fine" about a mailbox it couldn't read.
 - The alert shows arrival time, sender and subject, never the text. `MAIL_CHECK_ALERT_DISCORD_ID` has no default.
-- Only INBOX is compared. Mail a person moved to another folder before Chatwoot fetched it is not seen.
+- **Chatwoot only fetches INBOX.** A lost mail that somebody already filed can't be caught up. The alert names its folder:
+  answer it from there, or move it back to INBOX and the next catch-up brings it in.
+- In filed folders, our own replies and old mail that was only moved recently are left out.
+- Mail in Junk or Trash is not reported.
 - Lana's and Marta's own mailboxes aren't in the bridge's settings, so they aren't checked. The output names them.
 - If the check itself never runs, nothing alerts. Wren's morning sweep should look for its last run.
 
@@ -44,6 +47,7 @@ Know before switching it on:
 | `mail-catchup` starts | The missing mail is on the desk, once |
 | `mail-catchup` restarts | Still once. Nothing sent out |
 | `mail_check.py` again | Exit 0. Unread marks in the mailbox unchanged |
+| Second run, with a lost mail already in Archive | Reported, with its folder. Our reply, an old moved mail, Sent and Junk stayed out |
 
 Not tested: the ActU (Microsoft) mailbox, the real Discord DM, and the real mailboxes.
 
