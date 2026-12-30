@@ -24,6 +24,9 @@ comes from Chatwoot's database, like sent sync's.
   answer it from there, or move it back to INBOX and the next catch-up brings it in.
 - In filed folders, our own replies and old mail that was only moved recently are left out.
 - Mail in Junk or Trash is not reported.
+- Never alerted, but counted in the output as "N ignored" and listed with `--all`: ship notices from
+  `order_confirmation@corporate-central.com`, calendar replies (by their calendar part, not the subject), and
+  `mailer-daemon` bounces.
 - Lana's and Marta's own mailboxes aren't in the bridge's settings, so they aren't checked. The output names them.
 - If the check itself never runs, nothing alerts. Wren's morning sweep should look for its last run.
 

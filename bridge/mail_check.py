@@ -62,6 +62,12 @@ _HEADERS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE)
 _SKIP_FLAGS = {"\\noselect", "\\nonexistent", "\\sent", "\\drafts", "\\junk", "\\trash", "\\all"}
 _SKIP_NAMES = {"sent", "sent items", "sent messages", "drafts", "junk", "junk email", "junk e-mail", "spam",
                "trash", "deleted items", "deleted messages", "outbox"}
+# Left out of the alert, still counted in the output: a rule files the warehouse's ship notices
+# before the desk sees them, and bounces and calendar answers are nobody waiting for a reply.
+_QUIET_SENDERS = {"order_confirmation@corporate-central.com"}
+_BOUNCE = re.compile(r"^mailer-daemon@", re.I)
+_CALENDAR_REPLY = re.compile(rb'"CALENDAR"\s*\([^)]*"METHOD"\s+"REPLY"', re.I)
+_UID = re.compile(rb"\bUID (\d+)", re.I)
 _AUTOMATED = re.compile(r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce)", re.I)
 
 
@@ -74,6 +80,13 @@ class Mail:
     subject: str
     arrived: datetime
     folder: str = "INBOX"
+    calendar_reply: bool = False
+
+    @property
+    def quiet(self) -> bool:
+        """Never worth an alert. Always counted, so a mistake here stays visible."""
+        return (self.calendar_reply or self.sender.lower() in _QUIET_SENDERS
+                or bool(_BOUNCE.match(self.sender)))
 
     @property
     def automated(self) -> bool:
@@ -106,7 +119,8 @@ class Result:
 
 
 def parse_header_fetch(data, folder: str = "INBOX", dated_after: datetime | None = None,
-                       own_address: str = "") -> tuple[list[Mail], int]:
+                       own_address: str = "",
+                       calendar_replies: frozenset[bytes] | set[bytes] = frozenset()) -> tuple[list[Mail], int]:
     """Turn an imaplib FETCH answer into mails, and count the ones with no Message-ID.
 
     ``dated_after`` and ``own_address`` are for folders people file mail into: some mail
@@ -130,14 +144,39 @@ def parse_header_fetch(data, folder: str = "INBOX", dated_after: datetime | None
         if not message_id:
             without_id += 1
             continue
+        uid = _UID.search(item[0])
         mails.append(Mail(
             message_id=message_id,
             sender=sender,
             subject=decode_header_text(headers.get("Subject")),
             arrived=datetime.fromtimestamp(time.mktime(when), tz=timezone.utc),
             folder=folder,
+            calendar_reply=bool(uid and uid[1] in calendar_replies),
         ))
     return mails, without_id
+
+
+def find_calendar_replies(data) -> set[bytes]:
+    """UIDs of Accepted/Declined answers, by their calendar part: a customer can write "Accepted" too."""
+    found: set[bytes] = set()
+    for item in data or []:
+        line = b" ".join(part for part in item if isinstance(part, bytes)) if isinstance(item, tuple) else item
+        uid = _UID.search(line or b"")
+        if uid and _CALENDAR_REPLY.search(line):
+            found.add(uid[1])
+    return found
+
+
+def _calendar_replies(client, batch: str) -> set[bytes]:
+    """Best effort. If the mailbox can't say, nothing is filtered and the alert is only noisier."""
+    try:
+        status, data = client.uid("FETCH", batch, "(BODYSTRUCTURE)")
+        return find_calendar_replies(data) if status == "OK" else set()
+    except (imaplib.IMAP4.abort, OSError):
+        raise
+    except Exception as exc:
+        log.warning("calendar replies not recognized error=%s", type(exc).__name__)
+        return set()
 
 
 def _older(date_header, moment: datetime) -> bool:
@@ -203,7 +242,8 @@ def _read_folder(mailbox, folder: str, since: datetime, own_address: str) -> tup
         status, data = mailbox.client.uid("FETCH", batch, _HEADERS)
         if status != "OK":
             raise RuntimeError("fetch_failed")
-        some, blank = parse_header_fetch(data, folder, **filed)
+        some, blank = parse_header_fetch(
+            data, folder, calendar_replies=_calendar_replies(mailbox.client, batch), **filed)
         mails += some
         without_id += blank
     return mails, without_id
@@ -391,7 +431,9 @@ def main(argv=None, *, desk=None, send=send_alert, state: Path = STATE_FILE, **c
 
     result = check(desk=desk, days=args.days, grace_minutes=args.grace_minutes, **check_args)
     reported = load_reported(state)
-    fresh = [pair for pair in result.missing if key(*pair) not in reported]
+    ignored = [pair for pair in result.missing if pair[1].quiet]
+    waiting = [pair for pair in result.missing if not pair[1].quiet]
+    fresh = [pair for pair in waiting if key(*pair) not in reported]
     shown = result.missing if args.all else fresh
 
     for label, count in result.checked.items():
@@ -400,7 +442,9 @@ def main(argv=None, *, desk=None, send=send_alert, state: Path = STATE_FILE, **c
         print(f"not checked by this tool: {', '.join(result.not_covered)}")
     if result.without_id:
         print(f"{result.without_id} mail(s) have no Message-ID; Chatwoot never imports those")
-    known = len(result.missing) - len(fresh)
+    if ignored:
+        print(f"{len(ignored)} ignored: ship notices, calendar replies, bounces (never alerted, --all shows them)")
+    known = len(waiting) - len(fresh)
     if known:
         print(f"{known} missing mail(s) already reported (--all shows them)")
     print(format_report(result, shown) or "Nothing new is missing.")

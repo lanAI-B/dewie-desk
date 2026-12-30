@@ -262,3 +262,67 @@ def test_the_alert_says_when_the_desk_will_not_fetch_it():
     lost = Mail("lost@x", "c@x.test", "Return", NOW - timedelta(days=2), "INBOX.Archive")
     result = check(ENV, desk=FakeDesk(), now=NOW, read=reader(lost))
     assert "filed in INBOX.Archive" in mail_check.format_report(result, result.missing)
+
+
+INVITE = (b'(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 5 1)("TEXT" "CALENDAR" '
+          b'("CHARSET" "utf-8" "METHOD" "%s") NIL NIL "7BIT" 900 30) "ALTERNATIVE")')
+
+
+def test_ship_notices_bounces_and_calendar_replies_are_counted_but_never_alerted(tmp_path, capsys):
+    noise = [mail("ship@x", sender="order_confirmation@corporate-central.com"),
+             mail("bounce@x", sender="MAILER-DAEMON@mx.test"),
+             Mail("cal@x", "c@x.test", "Accepted: Call", NOW - timedelta(days=2), calendar_reply=True)]
+    sent = []
+    run(tmp_path, sent, "--alert", mails=noise)
+    out = capsys.readouterr().out
+    assert sent == [] and "3 ignored" in out and "already reported" not in out
+    run(tmp_path, sent, "--alert", mails=[*noise, mail("lost@x", subject="Accepted: my refund")])
+    assert "**1 email" in sent[0] and "my refund" in sent[0]
+    assert "3 ignored" in capsys.readouterr().out
+    run(tmp_path, sent, "--all", mails=noise)
+    assert "corporate-central" in capsys.readouterr().out
+
+
+def test_other_mail_from_the_warehouse_and_other_robots_still_alerts():
+    for sender in ("ashley@corporate-central.com", "postmaster@x.test", "noreply@x.test", "mailer-daemonette@x.test"):
+        assert not mail("a@x", sender=sender).quiet
+
+
+def test_only_a_calendar_reply_counts_as_one_not_an_invitation():
+    data = [b"1 (UID 5 BODYSTRUCTURE " + INVITE % b"REPLY" + b")",
+            b"2 (UID 6 BODYSTRUCTURE " + INVITE % b"REQUEST" + b")",
+            (b'3 (BODYSTRUCTURE (("TEXT" "CALENDAR" ("METHOD" "REPLY" "NAME" {5}', b"a.ics"),
+            None]
+    assert mail_check.find_calendar_replies(data) == {b"5"}
+
+
+class FakeMailbox:
+    """Just enough IMAP for _read_folder."""
+
+    def __init__(self, structure):
+        self.structure, self.client, self.folder = structure, self, self
+
+    def set(self, folder, readonly):
+        assert readonly
+
+    def uid(self, command, *args):
+        if command == "SEARCH":
+            return "OK", [b"5 6"]
+        if "BODYSTRUCTURE" in args[1]:
+            if isinstance(self.structure, Exception):
+                raise self.structure
+            return "OK", self.structure
+        assert "PEEK" in args[1]
+        return "OK", [part for uid in (b"5", b"6") for part in (
+            (b'1 (UID ' + uid + b' INTERNALDATE "28-Dec-2026 18:00:00 +0000" BODY[HEADER.FIELDS (X)] {60}',
+             b"Message-ID: <m" + uid + b"@x>\r\nFrom: c@x.test\r\nSubject: Accepted\r\n\r\n"), b")")]
+
+
+@pytest.mark.parametrize("structure, replies", [
+    ([b"1 (UID 5 BODYSTRUCTURE " + INVITE % b"REPLY" + b")"], [True, False]),
+    (mail_check.imaplib.IMAP4.error("BAD"), [False, False]),  # can't tell: alert on both
+])
+def test_reading_a_folder_marks_calendar_replies_by_their_calendar_part(structure, replies):
+    mails, _ = mail_check._read_folder(FakeMailbox(structure), "INBOX", NOW - timedelta(days=7), "abs@store.test")
+    assert [m.message_id for m in mails] == ["m5@x", "m6@x"]
+    assert [m.calendar_reply for m in mails] == replies
