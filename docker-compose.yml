@@ -48,6 +48,28 @@ services:
       - INSTALLATION_ENV=docker
     command: ['bundle', 'exec', 'sidekiq', '-C', 'config/sidekiq.yml']
 
+  # Looks further back than Chatwoot's own "since yesterday": at every start (so after an
+  # outage) and once a day. Without it, mail that arrived during a longer outage is lost.
+  # The first wait lets the bridge come up, so its webhooks aren't missed.
+  mail-catchup:
+    <<: *base
+    depends_on: [postgres, redis, sidekiq]
+    volumes:
+      - storage_data:/app/storage
+      - ./scripts/mail_catchup.rb:/mail_catchup.rb:ro
+    environment:
+      - NODE_ENV=production
+      - RAILS_ENV=production
+      - INSTALLATION_ENV=docker
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        sleep "$${MAIL_CATCHUP_START_DELAY:-300}"
+        while true; do
+          bundle exec rails runner /mail_catchup.rb || { echo "mail catch-up failed, trying again in 5 minutes"; sleep 300; continue; }
+          sleep 86400
+        done
+
   postgres:
     image: pgvector/pgvector:pg16
     restart: always
