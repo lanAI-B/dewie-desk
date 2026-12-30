@@ -348,3 +348,60 @@ def test_health_reports_spam_flags():
     health = main.health()["spam_autoresolve"]
     assert health == {"enabled": False, "dry_run": True, "classifier": False,
                       "rules": len(spam.load_rules())}
+
+
+# ── the classifier never closes a ticket we answered (12-30) ─────────────────
+
+
+class ThreadClient(FakeClient):
+    def __init__(self, messages=(), ok=True):
+        super().__init__()
+        self.thread = messages
+        self.ok = ok
+
+    def get_conversation(self, conversation_id, before=None):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(ok=self.ok, messages=tuple(self.thread))
+
+
+OUT_OF_OFFICE = {"message_type": 0, "private": False, "content": "I am out of the office"}
+
+
+def screen_as_notice(client, sender="a.buyer@bookstore.example"):
+    return spam.screen(message(sender, "Upcoming changes"), client, classify=lambda _: classification())
+
+
+@pytest.fixture
+def live_screen(monkeypatch, tmp_path):
+    monkeypatch.setenv("SPAM_AUTORESOLVE_ENABLED", "true")
+    monkeypatch.setenv("SPAM_AUTORESOLVE_DRY_RUN", "false")
+    monkeypatch.setenv("SPAM_CLASSIFIER_ENABLED", "true")
+    monkeypatch.setenv("SPAM_AUTORESOLVE_LOG", str(tmp_path / "audit.jsonl"))
+
+
+@pytest.mark.parametrize("ours", [
+    {"message_type": 1, "private": False, "content": "Hi Chrystal"},
+    {"message_type": 1, "private": True, "content": "[sent by Lana from Outlook] Hi"},
+])
+def test_out_of_office_after_our_reply_stays_open(live_screen, ours):
+    client = ThreadClient([ours, OUT_OF_OFFICE])
+    assert screen_as_notice(client) == "vetoed"
+    assert client.calls == []
+
+
+def test_unanswered_notice_is_still_resolved(live_screen):
+    note = {"message_type": 1, "private": True, "content": "facts for Lana"}
+    client = ThreadClient([OUT_OF_OFFICE, note])
+    assert screen_as_notice(client) == "resolved"
+
+
+def test_unreadable_conversation_is_kept(live_screen):
+    client = ThreadClient(ok=False)
+    assert screen_as_notice(client) == "vetoed"
+    assert client.calls == []
+
+
+def test_named_rule_still_closes_an_answered_ticket(live_screen):
+    client = ThreadClient([{"message_type": 1, "private": False, "content": "Hi"}])
+    assert screen_as_notice(client, sender="ebay@ebay.com") == "resolved"

@@ -317,6 +317,26 @@ def audit(record: dict) -> None:
         log.error("spam audit write failed path=%s error=%s", path, type(exc).__name__)
 
 
+def _keep_answered(verdict: Verdict, message, client) -> Verdict:
+    """Never let the classifier close a conversation we have already answered.
+
+    An out-of-office that answers our own reply reads as a system notice, so it closed live
+    tickets as spam (12-30: Manitoba #2213, Corebridge #4560, Follett #3312). A named rule
+    still stands: that is a person's decision. If the desk can't be read, keep the ticket.
+    """
+    try:
+        page = client.get_conversation(int(message.conversation_id))
+        answered = _has_our_reply(page.messages) if page.ok else None
+    except Exception as exc:
+        log.warning("spam reply check failed conversation=%s error=%s",
+                    message.conversation_id, type(exc).__name__)
+        answered = None
+    if answered is False:
+        return verdict
+    why = "we have replied in this conversation" if answered else "could not check for our replies"
+    return Verdict(False, "veto", f"{verdict.reason} vetoed: {why}", score=verdict.score)
+
+
 def screen(message, client, classify=None) -> str:
     """Decide one inbound message and act on it. Returns the outcome code.
 
@@ -327,6 +347,8 @@ def screen(message, client, classify=None) -> str:
     if not enabled():
         return "disabled"
     verdict = evaluate(message, classify=classify)
+    if verdict.spam and verdict.stage == "classifier":
+        verdict = _keep_answered(verdict, message, client)
     base = {
         "conversation_id": message.conversation_id,
         "message_id": message.message_id,
@@ -438,7 +460,11 @@ def _we_replied(client, conversation_id: int) -> bool:
     # as "[sent by ...]" private notes from sent sync (Enola, Transmedia: 0
     # stamps, every reply in Outlook). So look at the conversation itself.
     page = client.get_conversation(int(conversation_id))
-    for m in (page.messages if page.ok else ()):
+    return page.ok and _has_our_reply(page.messages)
+
+
+def _has_our_reply(messages) -> bool:
+    for m in messages:
         outgoing = m.get("message_type") in (1, "outgoing")
         content = str(m.get("content") or "")
         if outgoing and (not m.get("private") or content.startswith("[sent by")):
