@@ -384,19 +384,19 @@ def live_screen(monkeypatch, tmp_path):
     {"message_type": 1, "private": False, "content": "Hi Chrystal"},
     {"message_type": 1, "private": True, "content": "[sent by Lana from Outlook] Hi"},
 ])
-def test_out_of_office_after_our_reply_stays_open(live_screen, ours):
+def test_out_of_office_after_our_reply_stays_open(dewieops, live_screen, ours):
     client = ThreadClient([ours, OUT_OF_OFFICE])
     assert screen_as_notice(client) == "vetoed"
     assert client.calls == []
 
 
-def test_unanswered_notice_is_still_resolved(live_screen):
+def test_unanswered_notice_is_still_resolved(dewieops, live_screen):
     note = {"message_type": 1, "private": True, "content": "facts for Lana"}
     client = ThreadClient([OUT_OF_OFFICE, note])
     assert screen_as_notice(client) == "resolved"
 
 
-def test_unreadable_conversation_is_kept(live_screen):
+def test_unreadable_conversation_is_kept(dewieops, live_screen):
     client = ThreadClient(ok=False)
     assert screen_as_notice(client) == "vetoed"
     assert client.calls == []
